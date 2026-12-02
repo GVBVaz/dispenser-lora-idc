@@ -6,12 +6,20 @@
 *.bin
 *.elf
 
-# Arquivos temporários do KiCad / EasyEDA
+# Histórico local do VS Code
+.history/
+
+# Arquivos temporários e de backup do KiCad / EasyEDA
 *.kicad_prl
 *.bck
 *-bak
 *.bak
 _autosave-*
+*-backups/
+fp-info-cache
+*.kicad_sch-bak
+*.kicad_pcb-bak
+~*.lck
 
 # Arquivos de Impressão 3D e Modelagem (Cache)
 *.gcode
