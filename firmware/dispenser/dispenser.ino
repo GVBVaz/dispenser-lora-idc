@@ -3,17 +3,20 @@
 // Placa: Heltec WiFi LoRa 32 V3 (ESP32-S3 + SX1262)
 //
 // Funcao: detecta a retirada do medicamento (sensor infravermelho TCRT5000),
-//         controla os horarios das doses (RTC DS1302), emite alerta (buzzer +
-//         LED) e transmite os eventos via LoRa para o gateway, no formato
-//         definido em doc/arquitetura/protocolo.md.
+//         controla os horarios das doses (RTC DS1302 marca a hora; os horarios
+//         vem da nuvem: Supabase -> Node-RED -> gateway -> LoRa), emite alerta
+//         (buzzer + LED) e transmite os eventos via LoRa para o gateway, no
+//         formato definido em doc/arquitetura/protocolo.md.
 //
 // Eventos enviados (campo "evt"): retirada | alerta_disparado | atraso | heartbeat
+// Config recebida (via LoRa):     dispenser/<id>/config (protocolo.md 3.1)
 //
 // Bibliotecas necessarias (Arduino IDE -> Gerenciador de Bibliotecas):
 //   - RadioLib    (radio SX1262 — testado com a versao 8.0.0)
 //   - ArduinoJson (montar o JSON do evento — versao 7.x)
 //   - Rtc by Makuna (RTC DS1302 — procure por "Rtc by Makuna")
 //   - U8g2        (display OLED embutido)
+//   - Preferences (guarda os horarios na flash — ja vem com o core ESP32)
 //
 // Sensor: componente TCRT5000 CRU (nao modulo) — infravermelho reflexivo.
 // LED IR em serie com 220 ohm (3.3V); fototransistor com pull-up de 50k (dois
@@ -27,6 +30,7 @@
 #include <RtcDS1302.h>
 #include <U8g2lib.h>
 #include <Wire.h>
+#include <Preferences.h>   // guarda os horarios na flash (sobrevive a desligar)
 
 // ============================================================================
 // CONFIGURACAO — ajuste conforme o seu cenario
@@ -35,11 +39,12 @@
 #define FIRMWARE_VERSAO   "1.0.0"
 #define COMPARTIMENTO      1          // numero do compartimento do prototipo
 
-// Horario da dose a ser monitorada (formato 24h). No prototipo, uma dose.
-// TODO: no futuro isso pode vir da configuracao via BLE.
-#define DOSE_HORA          8          // 08
-#define DOSE_MINUTO        0          // 08:00
-#define TOLERANCIA_MIN     30         // janela de tolerancia (minutos) antes de marcar atraso
+// Os horarios das doses vem SEMPRE do banco (Supabase -> Node-RED -> gateway
+// -> LoRa). Nao ha horario fixo no codigo. Enquanto a config nao chega (flash
+// vazia na primeira vez), o dispenser fica com ZERO doses e nao dispara alerta.
+#define TOLERANCIA_PADRAO     30         // minutos, usado se a dose vier sem "tol"
+
+#define MAX_DOSES             12         // limite de doses guardadas (compartimentos x horarios)
 
 // ============================================================================
 // ACERTO DO RELOGIO (RTC DS1302) — fazer UMA vez, com a bateria instalada
@@ -59,7 +64,7 @@
 // Com a linha comentada, o firmware so acerta o relogio automaticamente (pela
 // hora de compilacao) quando a hora estiver invalida (ex.: sem bateria).
 // ----------------------------------------------------------------------------
-#define ACERTAR_RELOGIO   RtcDateTime(2026, 11, 20, 7, 56, 0)
+#define ACERTAR_RELOGIO   RtcDateTime(2026, 12, 07, 23, 48, 0)
 // ============================================================================
 
 // Sensor TCRT5000 CRU (componente, nao modulo): leitura ANALOGICA.
@@ -69,7 +74,7 @@
 //
 // Valores medidos: sem objeto ~393; com objeto grudado ~0. O limiar fica no meio.
 // LIMIAR_IR e o valor de corte do analogRead (0..4095 no ESP32-S3).
-#define LIMIAR_IR            200
+#define LIMIAR_IR            500
 
 // Se a deteccao ficar invertida (acusar retirada com o remedio presente, ou
 // vice-versa), troque para "false" — inverte a comparacao com o limiar.
@@ -117,13 +122,31 @@ SX1262 radio = new Module(LORA_NSS, LORA_DIO1, LORA_RST, LORA_BUSY);
 ThreeWire fiosRtc(PIN_RTC_DAT, PIN_RTC_CLK, PIN_RTC_RST);  // ordem: IO, SCLK, CE
 RtcDS1302<ThreeWire> rtc(fiosRtc);
 U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(U8G2_R0, OLED_RST, OLED_SCL, OLED_SDA);
+Preferences prefs;   // armazenamento na flash (namespace "doses")
 
-// ---- Estado ----
+// ---- Uma dose programada (um compartimento, um horario) ----
+struct Dose {
+  int  comp;                 // compartimento
+  int  hora;                 // 0..23
+  int  minuto;               // 0..59
+  int  tolerancia;           // minutos
+  bool alertaDisparadoHoje;  // evita repetir o alerta do dia
+  bool atrasoRegistradoHoje; // evita repetir o atraso do dia
+  bool tomadaHoje;           // ja retirou a dose hoje? (se sim, nao ha atraso)
+};
+
+// ---- Lista de doses (preenchida pela config que chega por LoRa) ----
+Dose doses[MAX_DOSES];
+int  totalDoses = 0;
+
+// ---- Estado geral ----
 bool medicamentoAntes = true;        // estado anterior do compartimento
-bool alertaDisparadoHoje = false;    // evita repetir o alerta da mesma dose
-bool atrasoRegistradoHoje = false;   // evita repetir o evento de atraso
 int  ultimoDiaProcessado = -1;       // para resetar as flags a cada novo dia
 unsigned long ultimoHeartbeat = 0;
+
+// Flag setada na interrupcao quando um pacote LoRa (config) chega.
+volatile bool configRecebida = false;
+void ISR_recepcao() { configRecebida = true; }
 
 // --------------------------------------------------------------------------
 // OLED: mostra duas linhas.
@@ -167,13 +190,15 @@ String timestampAgora() {
 
 // --------------------------------------------------------------------------
 // Monta o JSON do evento (conforme o contrato) e transmite por LoRa.
+// Recebe o compartimento, porque agora ha varios. Depois de transmitir, volta
+// ao modo de recepcao (o dispenser escuta a config entre um envio e outro).
 // --------------------------------------------------------------------------
-void enviarEvento(const char* tipoEvento) {
+void enviarEvento(const char* tipoEvento, int comp) {
   JsonDocument doc;
   doc["id"]   = DISPOSITIVO_ID;
   doc["evt"]  = tipoEvento;
   doc["ts"]   = timestampAgora();
-  doc["comp"] = COMPARTIMENTO;
+  doc["comp"] = comp;
   doc["fw"]   = FIRMWARE_VERSAO;
 
   String payload;
@@ -189,6 +214,8 @@ void enviarEvento(const char* tipoEvento) {
     Serial.print("  -> falha no envio, codigo ");
     Serial.println(estado);
   }
+
+  radio.startReceive();   // volta a escutar a config do gateway
 }
 
 // --------------------------------------------------------------------------
@@ -242,7 +269,152 @@ void iniciarLoRa() {
   // DIO2 controla o chaveamento da antena (RF switch) na Heltec V3.
   radio.setDio2AsRfSwitch(true);
 
+  // O dispenser agora TAMBEM escuta: recebe a config (horarios) do gateway.
+  // RadioLib 8.x: setIrqAction + startReceive para recepcao por interrupcao.
+  radio.setIrqAction(ISR_recepcao);
+  radio.startReceive();
+
   Serial.println("OK");
+}
+
+// --------------------------------------------------------------------------
+// Carrega as doses salvas na flash (se houver). Retorna quantas carregou.
+// A flash guarda o ultimo horario recebido, para o dispenser nao ficar sem
+// horario quando faltar luz ou o gateway estiver fora.
+// --------------------------------------------------------------------------
+int carregarDosesDaFlash() {
+  prefs.begin("doses", true);                 // somente leitura
+  int n = prefs.getInt("n", 0);
+  if (n > MAX_DOSES) n = MAX_DOSES;
+  for (int i = 0; i < n; i++) {
+    char chave[16];
+    snprintf(chave, sizeof(chave), "d%d", i);
+    // Cada dose e guardada como 4 inteiros empacotados: comp,hora,min,tol.
+    uint32_t v = prefs.getUInt(chave, 0);
+    doses[i].comp              = (v >> 24) & 0xFF;
+    doses[i].hora              = (v >> 16) & 0xFF;
+    doses[i].minuto            = (v >> 8)  & 0xFF;
+    doses[i].tolerancia        =  v        & 0xFF;
+    doses[i].alertaDisparadoHoje  = false;
+    doses[i].atrasoRegistradoHoje = false;
+    doses[i].tomadaHoje           = false;
+  }
+  prefs.end();
+  return n;
+}
+
+// --------------------------------------------------------------------------
+// Salva a lista de doses atual na flash.
+// --------------------------------------------------------------------------
+void salvarDosesNaFlash() {
+  prefs.begin("doses", false);                // leitura e escrita
+  prefs.putInt("n", totalDoses);
+  for (int i = 0; i < totalDoses; i++) {
+    char chave[16];
+    snprintf(chave, sizeof(chave), "d%d", i);
+    uint32_t v = ((uint32_t)(doses[i].comp       & 0xFF) << 24) |
+                 ((uint32_t)(doses[i].hora       & 0xFF) << 16) |
+                 ((uint32_t)(doses[i].minuto     & 0xFF) << 8)  |
+                  (uint32_t)(doses[i].tolerancia & 0xFF);
+    prefs.putUInt(chave, v);
+  }
+  prefs.end();
+}
+
+// --------------------------------------------------------------------------
+// Aplica uma config recebida por LoRa. O JSON segue protocolo.md 3.1:
+//   {"id":"disp-01","doses":[{"comp":1,"h":8,"m":0,"tol":30}, ...]}
+// So aceita se o campo "id" for o DESTE dispenser. Preenche a lista, salva
+// na flash e retorna true; retorna false se nao era para este dispenser ou
+// se o JSON veio invalido.
+// --------------------------------------------------------------------------
+bool aplicarConfig(const String& payload) {
+  JsonDocument doc;
+  DeserializationError erro = deserializeJson(doc, payload);
+  if (erro) {
+    Serial.print("Config invalida (JSON): ");
+    Serial.println(erro.c_str());
+    return false;
+  }
+
+  // Confere o id: so aceita a config endereçada a este dispenser.
+  const char* id = doc["id"] | "";
+  if (strcmp(id, DISPOSITIVO_ID) != 0) {
+    Serial.print("Config para outro id (");
+    Serial.print(id);
+    Serial.println(") — ignorada.");
+    return false;
+  }
+
+  JsonArray lista = doc["doses"].as<JsonArray>();
+  if (lista.isNull()) {
+    Serial.println("Config sem lista 'doses' — ignorada.");
+    return false;
+  }
+
+  // Guarda as doses atuais para preservar o estado do dia (tomada/alerta/atraso)
+  // quando a MESMA dose chega de novo. A config MQTT e retida e reenviada pelo
+  // LoRa de tempos em tempos; sem isso, cada reenvio zerava tomadaHoje e o
+  // dispenser voltava a detectar "retirada" no mesmo dia.
+  Dose antigas[MAX_DOSES];
+  int totalAntigas = totalDoses;
+  for (int i = 0; i < totalAntigas && i < MAX_DOSES; i++) antigas[i] = doses[i];
+
+  int n = 0;
+  for (JsonObject d : lista) {
+    if (n >= MAX_DOSES) break;
+    doses[n].comp              = d["comp"] | COMPARTIMENTO;
+    doses[n].hora              = d["h"]    | 0;
+    doses[n].minuto            = d["m"]    | 0;
+    doses[n].tolerancia        = d["tol"]  | TOLERANCIA_PADRAO;
+
+    // Se essa mesma dose (comp+hora+minuto) ja existia, mantem o estado do dia.
+    // So uma config com horario NOVO comeca com as flags zeradas.
+    bool achou = false;
+    for (int j = 0; j < totalAntigas; j++) {
+      if (antigas[j].comp == doses[n].comp &&
+          antigas[j].hora == doses[n].hora &&
+          antigas[j].minuto == doses[n].minuto) {
+        doses[n].alertaDisparadoHoje  = antigas[j].alertaDisparadoHoje;
+        doses[n].atrasoRegistradoHoje = antigas[j].atrasoRegistradoHoje;
+        doses[n].tomadaHoje           = antigas[j].tomadaHoje;
+        achou = true;
+        break;
+      }
+    }
+    if (!achou) {
+      doses[n].alertaDisparadoHoje  = false;
+      doses[n].atrasoRegistradoHoje = false;
+      doses[n].tomadaHoje           = false;
+    }
+    n++;
+  }
+  totalDoses = n;
+  salvarDosesNaFlash();
+
+  Serial.print("Config aplicada: ");
+  Serial.print(totalDoses);
+  Serial.println(" dose(s).");
+  mostrarOled("Horarios OK", String(totalDoses) + " dose(s)");
+  return true;
+}
+
+// --------------------------------------------------------------------------
+// Le um pacote LoRa que acabou de chegar e tenta aplicar como config.
+// Depois volta a escutar.
+// --------------------------------------------------------------------------
+void tratarConfigLoRa() {
+  String payload;
+  int estado = radio.readData(payload);
+  if (estado == RADIOLIB_ERR_NONE) {
+    Serial.print("LoRa recebido (config): ");
+    Serial.println(payload);
+    aplicarConfig(payload);
+  } else {
+    Serial.print("Erro ao ler config LoRa: ");
+    Serial.println(estado);
+  }
+  radio.startReceive();   // volta a escutar
 }
 
 void setup() {
@@ -285,59 +457,108 @@ void setup() {
 
   iniciarLoRa();
 
+  // Carrega os horarios salvos na flash. Se nunca recebeu config, fica com
+  // zero doses e espera a config do banco chegar por LoRa.
+  totalDoses = carregarDosesDaFlash();
+  if (totalDoses == 0) {
+    Serial.println("Flash sem horarios — aguardando config do banco por LoRa.");
+    mostrarOled("Sem horarios", "aguardando banco");
+  } else {
+    Serial.print("Horarios carregados da flash: ");
+    Serial.println(totalDoses);
+  }
+
   // Estado inicial do compartimento.
   medicamentoAntes = medicamentoPresente();
 
   mostrarOled("Dispenser OK", "Monitorando");
-  enviarEvento("heartbeat");          // avisa que esta online
+  enviarEvento("heartbeat", COMPARTIMENTO);   // avisa que esta online
   ultimoHeartbeat = millis();
 }
 
 void loop() {
-  RtcDateTime agora = rtc.GetDateTime();
+  // ---- 0) Config nova chegou por LoRa? aplica antes de tudo ----
+  if (configRecebida) {
+    configRecebida = false;
+    tratarConfigLoRa();
+  }
 
-  // Reseta as flags diarias quando o dia muda.
+  RtcDateTime agora = rtc.GetDateTime();
+  int minutoAgora = agora.Hour() * 60 + agora.Minute();
+
+  // Reseta as flags diarias de TODAS as doses quando o dia muda.
   if (agora.Day() != ultimoDiaProcessado) {
     ultimoDiaProcessado = agora.Day();
-    alertaDisparadoHoje = false;
-    atrasoRegistradoHoje = false;
+    for (int i = 0; i < totalDoses; i++) {
+      doses[i].alertaDisparadoHoje  = false;
+      doses[i].atrasoRegistradoHoje = false;
+      doses[i].tomadaHoje           = false;
+    }
   }
 
   // ---- 1) Detecta retirada do medicamento ----
+  // Prototipo: um sensor. Reporta a retirada no compartimento da 1a dose.
   bool presenteAgora = medicamentoPresente();
   if (medicamentoAntes && !presenteAgora) {
-    // Transicao presente -> ausente = retirada.
-    Serial.println("Retirada detectada!");
-    mostrarOled("Retirada!", timestampAgora());
-    enviarEvento("retirada");
+    int comp = (totalDoses > 0) ? doses[0].comp : COMPARTIMENTO;
+
+    // So conta como retirada se a dose desse compartimento AINDA nao foi tomada
+    // hoje. Assim, fechar a tampa e abrir de novo nao gera uma segunda retirada.
+    bool jaTomada = false;
+    for (int i = 0; i < totalDoses; i++) {
+      if (doses[i].comp == comp && doses[i].tomadaHoje) jaTomada = true;
+    }
+
+    if (!jaTomada) {
+      Serial.println("Retirada detectada!");
+      mostrarOled("Retirada!", timestampAgora());
+      enviarEvento("retirada", comp);
+      // Marca como tomada a(s) dose(s) desse compartimento: sem atraso e sem
+      // nova retirada depois disso (ate o reset diario).
+      for (int i = 0; i < totalDoses; i++) {
+        if (doses[i].comp == comp) doses[i].tomadaHoje = true;
+      }
+    } else {
+      Serial.println("Tampa aberta de novo, mas a dose ja foi tomada hoje — ignorado.");
+    }
   }
   medicamentoAntes = presenteAgora;
 
-  // ---- 2) Alerta no horario da dose ----
-  if (!alertaDisparadoHoje &&
-      agora.Hour() == DOSE_HORA && agora.Minute() == DOSE_MINUTO) {
-    Serial.println("Horario da dose — acionando alerta.");
-    mostrarOled("Hora da dose!", "Tome o remedio");
-    enviarEvento("alerta_disparado");
-    acionarAlerta();
-    alertaDisparadoHoje = true;
-  }
+  // ---- 2 e 3) Varre cada dose: alerta no horario e atraso apos a tolerancia ----
+  for (int i = 0; i < totalDoses; i++) {
+    int minutoDose = doses[i].hora * 60 + doses[i].minuto;
 
-  // ---- 3) Atraso: passou a janela de tolerancia e o remedio ainda esta la ----
-  if (alertaDisparadoHoje && !atrasoRegistradoHoje && presenteAgora) {
-    int minutosDesdeDose =
-        (agora.Hour() * 60 + agora.Minute()) - (DOSE_HORA * 60 + DOSE_MINUTO);
-    if (minutosDesdeDose >= TOLERANCIA_MIN) {
-      Serial.println("Dose em atraso!");
-      mostrarOled("ATRASO", "Dose nao tomada");
-      enviarEvento("atraso");
-      atrasoRegistradoHoje = true;
+    // 2) Alerta no horario da dose — so se a dose ainda NAO foi tomada.
+    //    Se a pessoa ja retirou o remedio antes da hora, nao faz sentido
+    //    acionar o buzzer/LED no horario.
+    if (!doses[i].alertaDisparadoHoje && !doses[i].tomadaHoje &&
+        agora.Hour() == doses[i].hora && agora.Minute() == doses[i].minuto) {
+      Serial.print("Horario da dose (comp ");
+      Serial.print(doses[i].comp);
+      Serial.println(") — acionando alerta.");
+      mostrarOled("Hora da dose!", "Comp " + String(doses[i].comp));
+      enviarEvento("alerta_disparado", doses[i].comp);
+      acionarAlerta();
+      doses[i].alertaDisparadoHoje = true;
+    }
+
+    // 3) Atraso: passou a tolerancia, o remedio ainda esta la E a dose NAO foi tomada.
+    if (doses[i].alertaDisparadoHoje && !doses[i].atrasoRegistradoHoje &&
+        !doses[i].tomadaHoje && presenteAgora) {
+      if (minutoAgora - minutoDose >= doses[i].tolerancia) {
+        Serial.print("Dose em atraso (comp ");
+        Serial.print(doses[i].comp);
+        Serial.println(")!");
+        mostrarOled("ATRASO", "Comp " + String(doses[i].comp));
+        enviarEvento("atraso", doses[i].comp);
+        doses[i].atrasoRegistradoHoje = true;
+      }
     }
   }
 
   // ---- 4) Heartbeat periodico ----
   if (millis() - ultimoHeartbeat >= HEARTBEAT_MS) {
-    enviarEvento("heartbeat");
+    enviarEvento("heartbeat", COMPARTIMENTO);
     ultimoHeartbeat = millis();
   }
 

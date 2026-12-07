@@ -59,6 +59,16 @@ U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(U8G2_R0, OLED_RST, OLED_SCL, OLED_SDA);
 volatile bool pacoteRecebido = false;
 void ISR_recepcao() { pacoteRecebido = true; }
 
+// Topico de configuracao (nuvem -> dispositivo). O Node-RED publica aqui os
+// horarios das doses; o gateway assina e repassa por LoRa. Ver protocolo.md 3.1.
+#define TOPICO_CONFIG "dispenser/+/config"
+
+// Fila simples: quando chega uma config pelo MQTT, guardamos o payload aqui
+// para transmitir por LoRa no loop (nao se transmite dentro do callback MQTT,
+// porque o radio esta em modo de recepcao e a troca precisa ser ordenada).
+String configParaEnviar = "";
+bool   temConfigPendente = false;
+
 // --------------------------------------------------------------------------
 // Mostra duas linhas de texto no OLED.
 // --------------------------------------------------------------------------
@@ -88,6 +98,32 @@ void conectarWiFi() {
 }
 
 // --------------------------------------------------------------------------
+// Callback do MQTT: chamado quando chega mensagem de um topico assinado.
+// Aqui so tratamos dispenser/<id>/config — guardamos o payload para o loop
+// transmitir por LoRa. Nao transmitimos aqui dentro para nao atropelar o
+// radio (que esta escutando); a troca RX->TX e feita de forma ordenada.
+// --------------------------------------------------------------------------
+void aoReceberMQTT(char* topico, byte* dados, unsigned int tamanho) {
+  String t = String(topico);
+  // So interessa o topico de configuracao (dispenser/<id>/config).
+  if (!t.startsWith("dispenser/") || !t.endsWith("/config")) return;
+
+  // Monta a string do payload a partir dos bytes recebidos.
+  String payload;
+  payload.reserve(tamanho);
+  for (unsigned int i = 0; i < tamanho; i++) payload += (char)dados[i];
+
+  Serial.print("Config recebida em ");
+  Serial.print(t);
+  Serial.print(" -> ");
+  Serial.println(payload);
+
+  // Guarda para o loop transmitir por LoRa (ultima config vence).
+  configParaEnviar = payload;
+  temConfigPendente = true;
+}
+
+// --------------------------------------------------------------------------
 // (Re)conecta ao broker MQTT.
 // --------------------------------------------------------------------------
 void conectarMQTT() {
@@ -102,6 +138,11 @@ void conectarMQTT() {
     }
     if (ok) {
       Serial.println("conectado.");
+      // Assina o topico de config para receber os horarios da nuvem.
+      // QoS 1 para nao perder a config; retida chega assim que assina.
+      mqtt.subscribe(TOPICO_CONFIG, 1);
+      Serial.print("Assinado: ");
+      Serial.println(TOPICO_CONFIG);
       mostrarOled("MQTT OK", "Aguardando LoRa");
     } else {
       Serial.print("falhou, rc=");
@@ -180,6 +221,29 @@ void publicarEvento(const String& payload) {
   mostrarOled("Evento: " + evt, "de " + id);
 }
 
+// --------------------------------------------------------------------------
+// Transmite a config (horarios) por LoRa para o dispositivo e volta a escutar.
+// O SX1262 faz uma coisa de cada vez: paramos a recepcao, transmitimos, e
+// religamos o modo de recepcao. Chamado no loop quando ha config pendente.
+// --------------------------------------------------------------------------
+void enviarConfigLoRa(String payload) {
+  Serial.print("Enviando config por LoRa: ");
+  Serial.println(payload);
+  mostrarOled("Config -> LoRa", "enviando...");
+
+  int estado = radio.transmit(payload);   // bloqueia ate terminar o envio
+  if (estado == RADIOLIB_ERR_NONE) {
+    Serial.println("  -> config enviada com sucesso");
+    mostrarOled("Config enviada", "ok");
+  } else {
+    Serial.print("  -> falha ao enviar config, codigo ");
+    Serial.println(estado);
+    mostrarOled("Config FALHOU", "cod " + String(estado));
+  }
+
+  radio.startReceive();   // volta a escutar os eventos do dispositivo
+}
+
 void setup() {
   Serial.begin(115200);
   delay(300);
@@ -194,6 +258,7 @@ void setup() {
   iniciarLoRa();
   conectarWiFi();
   mqtt.setServer(MQTT_HOST, MQTT_PORT);
+  mqtt.setCallback(aoReceberMQTT);   // trata as mensagens de config
   conectarMQTT();
 
   Serial.println("Gateway pronto. Aguardando pacotes LoRa.");
@@ -228,5 +293,13 @@ void loop() {
     }
 
     radio.startReceive();   // volta a escutar
+  }
+
+  // Se chegou config pela nuvem (MQTT), transmite por LoRa para o dispositivo.
+  // So envia quando nao ha pacote LoRa pendente de leitura, para a troca
+  // RX->TX nao atropelar a recepcao de um evento que acabou de chegar.
+  if (temConfigPendente && !pacoteRecebido) {
+    temConfigPendente = false;
+    enviarConfigLoRa(configParaEnviar);
   }
 }

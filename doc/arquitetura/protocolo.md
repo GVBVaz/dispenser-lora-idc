@@ -63,12 +63,47 @@ O gateway publica cada evento recebido reencaminhando o mesmo JSON do payload Lo
 |---|---|---|---|
 | `dispenser/<id>/evento` | não | JSON do evento (seção 2) | Um por evento recebido via LoRa. |
 | `dispenser/<id>/status` | **sim** | `{"online":true,"ts":"..."}` | Presença do dispositivo (online/offline). |
+| `dispenser/<id>/config` | **sim** | JSON de configuração (seção 3.1) | Horários das doses de cada compartimento (nuvem → dispositivo). |
 
 - `<id>` é substituído pelo `id` do dispenser (ex.: `dispenser/disp-01/evento`).
 - O tópico `status` usa a flag **retida** para que novos assinantes recebam o último
   estado conhecido ao se conectarem.
 - **QoS sugerido:** 1 (ao menos uma entrega) para `evento`; garante que a nuvem não
   perca retiradas e atrasos.
+
+### 3.1. Configuração de horários (nuvem → dispositivo)
+
+Este é o **caminho de volta** do contrato: a nuvem informa a cada dispositivo os
+horários das doses programadas. A fonte da verdade é a tabela `dose_programada` no
+banco. O Node-RED lê a tabela, e para **cada dispositivo** publica no tópico
+`dispenser/<id>/config` (com a flag **retida**, para o gateway receber o último
+horário conhecido assim que ligar) uma lista com **todos os compartimentos** daquele
+dispositivo. O gateway assina esse tópico e repassa a lista por LoRa para o dispositivo
+correspondente.
+
+```json
+{
+  "id": "disp-01",
+  "doses": [
+    { "comp": 1, "h": 8,  "m": 0,  "tol": 30 },
+    { "comp": 1, "h": 20, "m": 0,  "tol": 30 }
+  ]
+}
+```
+
+| Campo | Tipo | Obrigatório | Descrição |
+|---|---|---|---|
+| `id` | string | sim | Identificador do dispositivo (igual ao da seção 2). |
+| `doses` | lista | sim | Horários das doses; uma entrada por compartimento/horário. |
+| `doses[].comp` | inteiro | sim | Número do compartimento. |
+| `doses[].h` | inteiro | sim | Hora da dose (0–23). |
+| `doses[].m` | inteiro | sim | Minuto da dose (0–59). |
+| `doses[].tol` | inteiro | não | Janela de tolerância em minutos (padrão 30). |
+
+- Um dispositivo pode ter **vários compartimentos** e cada compartimento **vários
+  horários**: cada combinação é uma entrada na lista `doses`.
+- O dispositivo aceita apenas a mensagem cujo `id` é o seu; descarta as demais.
+- **QoS sugerido:** 1, com flag retida, para o dispositivo nunca ficar sem horário.
 
 ### Exemplo de assinatura (teste rápido)
 
@@ -95,6 +130,7 @@ O esquema completo está em [`../banco/esquema_banco.sql`](../banco/esquema_banc
 | Versão | Data | Mudança |
 |---|---|---|
 | 1.0 | 2026-11 | Versão inicial: payload JSON, tópicos MQTT, mapeamento para o banco. |
+| 1.1 | 2026-11 | Adicionado o tópico `dispenser/<id>/config` (seção 3.1): horários das doses da nuvem para o dispositivo, por compartimento. |
 
 > Qualquer alteração de campo ou tópico incrementa a versão e é comunicada às três
 > frentes.

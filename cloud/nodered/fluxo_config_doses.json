@@ -1,0 +1,190 @@
+[
+    {
+        "id": "cfg_tab_doses",
+        "type": "tab",
+        "label": "Sincronismo de horarios",
+        "disabled": false,
+        "info": "Le a tabela dose_programada no Supabase e publica, por dispositivo,\num MQTT RETIDO no topico dispenser/<id>/config com os horarios de cada\ncompartimento (contrato protocolo.md secao 3.1).\n\nAjuste o endereco do broker no no 'broker Mosquitto local' — deve ser o\nMESMO broker que o gateway usa (IP do notebook na rede, nao localhost,\nporque a placa Heltec nao enxerga localhost).\n\nA senha do banco vem da variavel de ambiente SUPABASE_DB_PASSWORD, igual\nao fluxo principal.",
+        "env": [
+            {
+                "name": "SUPABASE_DB_PASSWORD",
+                "value": "lgrbaruel1234",
+                "type": "str"
+            }
+        ]
+    },
+    {
+        "id": "cfg_pg_conn",
+        "type": "postgreSQLConfig",
+        "name": "LGR (config doses)",
+        "host": "aws-1-us-east-1.pooler.supabase.com",
+        "hostFieldType": "str",
+        "port": 5432,
+        "portFieldType": "num",
+        "database": "postgres",
+        "databaseFieldType": "str",
+        "ssl": "true",
+        "sslFieldType": "bool",
+        "applicationName": "",
+        "applicationNameType": "str",
+        "max": 10,
+        "maxFieldType": "num",
+        "idle": 1000,
+        "idleFieldType": "num",
+        "connectionTimeout": 10000,
+        "connectionTimeoutFieldType": "num",
+        "userFieldType": "cred",
+        "userEnv": "",
+        "passwordFieldType": "cred",
+        "passwordEnv": ""
+    },
+    {
+        "id": "cfg_mqtt_broker",
+        "type": "mqtt-broker",
+        "name": "broker Mosquitto local",
+        "broker": "127.0.0.1",
+        "port": "1883",
+        "clientid": "nodered-config-doses",
+        "autoConnect": true,
+        "usetls": false,
+        "protocolVersion": "4",
+        "keepalive": "60",
+        "cleansession": true,
+        "birthTopic": "",
+        "birthQos": "0",
+        "birthPayload": "",
+        "closeTopic": "",
+        "closeQos": "0",
+        "closePayload": "",
+        "willTopic": "",
+        "willQos": "0",
+        "willPayload": ""
+    },
+    {
+        "id": "cfg_inject_timer",
+        "type": "inject",
+        "z": "cfg_tab_doses",
+        "name": "a cada 5 min (e no boot)",
+        "props": [
+            {
+                "p": "payload"
+            }
+        ],
+        "repeat": "300",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "2",
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 170,
+        "y": 160,
+        "wires": [
+            [
+                "cfg_fn_pgconf"
+            ]
+        ]
+    },
+    {
+        "id": "cfg_fn_pgconf",
+        "type": "function",
+        "z": "cfg_tab_doses",
+        "name": "conexao Supabase",
+        "func": "msg.pgConfig = {\n  user: \"postgres.jbnlcdliinhlrixgzeml\",\n  password: env.get(\"SUPABASE_DB_PASSWORD\"),\n  host: \"aws-1-us-east-1.pooler.supabase.com\",\n  database: \"postgres\",\n  port: 5432,\n  ssl: { rejectUnauthorized: false }\n};\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 400,
+        "y": 160,
+        "wires": [
+            [
+                "cfg_pg_query"
+            ]
+        ]
+    },
+    {
+        "id": "cfg_pg_query",
+        "type": "postgresql",
+        "z": "cfg_tab_doses",
+        "name": "le dose_programada (ativas)",
+        "query": "SELECT dispositivo_id,\n       compartimento,\n       EXTRACT(HOUR   FROM horario)::int AS h,\n       EXTRACT(MINUTE FROM horario)::int AS m,\n       tolerancia_min AS tol\nFROM dose_programada\nWHERE ativo\nORDER BY dispositivo_id, compartimento, horario;",
+        "postgreSQLConfig": "cfg_pg_conn",
+        "split": false,
+        "rowsPerMsg": 1,
+        "outputs": 1,
+        "x": 680,
+        "y": 160,
+        "wires": [
+            [
+                "cfg_fn_agrupa"
+            ]
+        ]
+    },
+    {
+        "id": "cfg_fn_agrupa",
+        "type": "function",
+        "z": "cfg_tab_doses",
+        "name": "agrupa por dispositivo -> 1 msg por id",
+        "func": "// Recebe todas as doses ativas e emite UMA mensagem MQTT por dispositivo,\n// no topico dispenser/<id>/config, RETIDA (contrato protocolo.md 3.1).\n\nconst rows = Array.isArray(msg.payload) ? msg.payload : (msg.payload ? [msg.payload] : []);\n\n// Agrupa as doses por dispositivo_id.\nconst porId = {};\nfor (const r of rows) {\n    const id = r.dispositivo_id;\n    if (!porId[id]) porId[id] = [];\n    porId[id].push({\n        comp: Number(r.compartimento),\n        h: Number(r.h),\n        m: Number(r.m),\n        tol: (r.tol === null || r.tol === undefined) ? 30 : Number(r.tol)\n    });\n}\n\n// Monta uma mensagem MQTT por dispositivo.\nconst saidas = [];\nfor (const id of Object.keys(porId)) {\n    saidas.push({\n        topic: \"dispenser/\" + id + \"/config\",\n        retain: true,\n        qos: 1,\n        payload: { id: id, doses: porId[id] }\n    });\n}\n\nnode.status({ fill: \"green\", shape: \"dot\", text: saidas.length + \" dispositivo(s)\" });\n\n// Envia cada mensagem separadamente (array de arrays nao; uma de cada vez).\nreturn [saidas];",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 300,
+        "y": 300,
+        "wires": [
+            [
+                "cfg_mqtt_out",
+                "cfg_debug"
+            ]
+        ]
+    },
+    {
+        "id": "cfg_mqtt_out",
+        "type": "mqtt out",
+        "z": "cfg_tab_doses",
+        "name": "publica dispenser/<id>/config",
+        "topic": "",
+        "qos": "1",
+        "retain": "true",
+        "respTopic": "",
+        "contentType": "",
+        "userProps": "",
+        "correl": "",
+        "expiry": "",
+        "broker": "cfg_mqtt_broker",
+        "x": 680,
+        "y": 280,
+        "wires": []
+    },
+    {
+        "id": "cfg_debug",
+        "type": "debug",
+        "z": "cfg_tab_doses",
+        "name": "config publicada",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "true",
+        "targetType": "full",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 670,
+        "y": 360,
+        "wires": []
+    },
+    {
+        "id": "cfg_global",
+        "type": "global-config",
+        "env": [],
+        "modules": {
+            "node-red-contrib-postgresql": "0.16.2"
+        }
+    }
+]
