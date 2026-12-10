@@ -5,6 +5,9 @@
 -- Mantém o histórico de adesão ao tratamento (desafio de pontuação extra).
 -- Os campos espelham o contrato de dados em doc/arquitetura/protocolo.md.
 -- O Node-RED insere cada evento recebido via MQTT na tabela "evento".
+--
+-- Hospedagem: banco PostgreSQL no Supabase, acessado pelo Node-RED com a senha
+-- em variável de ambiente (nunca versionada).
 -- ============================================================================
 
 -- --------------------------------------------------------------------------
