@@ -64,7 +64,7 @@
 // Com a linha comentada, o firmware so acerta o relogio automaticamente (pela
 // hora de compilacao) quando a hora estiver invalida (ex.: sem bateria).
 // ----------------------------------------------------------------------------
-#define ACERTAR_RELOGIO   RtcDateTime(2026, 12, 07, 23, 48, 0)
+#define ACERTAR_RELOGIO   RtcDateTime(2026, 12, 9, 13, 30, 0)
 // ============================================================================
 
 // Sensor TCRT5000 CRU (componente, nao modulo): leitura ANALOGICA.
@@ -131,7 +131,7 @@ struct Dose {
   int  minuto;               // 0..59
   int  tolerancia;           // minutos
   bool alertaDisparadoHoje;  // evita repetir o alerta do dia
-  bool atrasoRegistradoHoje; // evita repetir o atraso do dia
+  int  atrasosApitados;      // quantos apitos de atraso ja deu hoje (1 por tolerancia)
   bool tomadaHoje;           // ja retirou a dose hoje? (se sim, nao ha atraso)
 };
 
@@ -296,7 +296,7 @@ int carregarDosesDaFlash() {
     doses[i].minuto            = (v >> 8)  & 0xFF;
     doses[i].tolerancia        =  v        & 0xFF;
     doses[i].alertaDisparadoHoje  = false;
-    doses[i].atrasoRegistradoHoje = false;
+    doses[i].atrasosApitados      = 0;
     doses[i].tomadaHoje           = false;
   }
   prefs.end();
@@ -376,7 +376,7 @@ bool aplicarConfig(const String& payload) {
           antigas[j].hora == doses[n].hora &&
           antigas[j].minuto == doses[n].minuto) {
         doses[n].alertaDisparadoHoje  = antigas[j].alertaDisparadoHoje;
-        doses[n].atrasoRegistradoHoje = antigas[j].atrasoRegistradoHoje;
+        doses[n].atrasosApitados      = antigas[j].atrasosApitados;
         doses[n].tomadaHoje           = antigas[j].tomadaHoje;
         achou = true;
         break;
@@ -384,7 +384,7 @@ bool aplicarConfig(const String& payload) {
     }
     if (!achou) {
       doses[n].alertaDisparadoHoje  = false;
-      doses[n].atrasoRegistradoHoje = false;
+      doses[n].atrasosApitados      = 0;
       doses[n].tomadaHoje           = false;
     }
     n++;
@@ -491,7 +491,7 @@ void loop() {
     ultimoDiaProcessado = agora.Day();
     for (int i = 0; i < totalDoses; i++) {
       doses[i].alertaDisparadoHoje  = false;
-      doses[i].atrasoRegistradoHoje = false;
+      doses[i].atrasosApitados      = 0;
       doses[i].tomadaHoje           = false;
     }
   }
@@ -542,16 +542,23 @@ void loop() {
       doses[i].alertaDisparadoHoje = true;
     }
 
-    // 3) Atraso: passou a tolerancia, o remedio ainda esta la E a dose NAO foi tomada.
-    if (doses[i].alertaDisparadoHoje && !doses[i].atrasoRegistradoHoje &&
-        !doses[i].tomadaHoje && presenteAgora) {
-      if (minutoAgora - minutoDose >= doses[i].tolerancia) {
+    // 3) Atraso: apita UMA vez a cada periodo de tolerancia vencido, enquanto o
+    //    remedio ainda esta la E a dose NAO foi tomada. Ex.: dose 08:05, tol 30 ->
+    //    apita 08:35, 09:05, 09:35... e para quando a pessoa retira (tomadaHoje).
+    if (doses[i].alertaDisparadoHoje && !doses[i].tomadaHoje &&
+        presenteAgora && doses[i].tolerancia > 0) {
+      int minutosDeAtraso = minutoAgora - minutoDose;
+      // Quantos periodos de tolerancia ja venceram (1 = passou 1x a tolerancia).
+      int periodosVencidos = minutosDeAtraso / doses[i].tolerancia;
+      if (periodosVencidos > doses[i].atrasosApitados) {
         Serial.print("Dose em atraso (comp ");
         Serial.print(doses[i].comp);
-        Serial.println(")!");
+        Serial.print(") — apito ");
+        Serial.println(periodosVencidos);
         mostrarOled("ATRASO", "Comp " + String(doses[i].comp));
         enviarEvento("atraso", doses[i].comp);
-        doses[i].atrasoRegistradoHoje = true;
+        acionarAlerta();
+        doses[i].atrasosApitados = periodosVencidos;
       }
     }
   }
