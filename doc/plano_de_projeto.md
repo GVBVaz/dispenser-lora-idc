@@ -3,68 +3,67 @@
 Documento de planejamento e divisão de tarefas do projeto final de Internet das Coisas
 (ICT/UNIFESP). Serve como guia para a equipe e como registro das decisões.
 
+> **Status:** projeto concluído e apresentado. Este documento foi atualizado ao final
+> para refletir o que foi efetivamente entregue.
+
 ## 1. Integrantes e frentes de trabalho
 
 | Integrante | Frente principal | Responsabilidades |
 |---|---|---|
-| **Gabriel Vaz Baruel** | Firmware + PCI | Firmware do dispenser e do gateway, projeto e confecção da PCI, OTA. |
-| **Luiza Dugois Silva Alves** | Nuvem | Broker MQTT, fluxo Node-RED, dashboard de monitoramento. |
-| **Robert Angelo de Souza Santos** | Banco + Documentação | Esquema PostgreSQL, integração Node-RED↔banco e documentação. |
+| **Gabriel Vaz Baruel** | Circuito, firmware e PCI | Firmware do dispenser e do gateway, projeto e confecção da PCI. |
+| **Luiza Dugois Silva Alves** | LoRa, MQTT e sincronismo | Comunicação LoRa, broker MQTT, sincronismo dos horários (nuvem → dispositivo). |
+| **Robert Angelo de Souza Santos** | Banco de dados e dashboard | Esquema PostgreSQL (Supabase), fluxo Node-RED e dashboard. |
 
-> As frentes são o foco principal de cada um, mas o trabalho é colaborativo. O importante
-> é que **cada pessoa tenha commits próprios** para comprovar a contribuição individual
-> (a apresentação é individual e exige descrever o que cada um fez).
+> As frentes são o foco principal de cada um, mas o trabalho foi colaborativo. Cada
+> pessoa tem commits próprios que comprovam a contribuição individual.
 
 ## 2. Checklist de itens OBRIGATÓRIOS
 
-> Se faltar qualquer um destes, o projeto é considerado **não entregue**.
-
-- [x] Levantamento de requisitos — *planilha pronta*
-- [x] Versionamento de código no Git — *repositório criado e em uso*
-- [ ] Etapa de nuvem em Node-RED
-- [ ] Uso de comunicação LoRa
-- [ ] Documentação do projeto da PCI
-- [ ] Apresentação com evidências de funcionamento
+- [x] Levantamento de requisitos — planilha + versão em markdown
+- [x] Versionamento de código no Git — repositório em uso, com PRs
+- [x] Etapa de nuvem em Node-RED — fluxo + dashboard
+- [x] Uso de comunicação LoRa — validado entre as duas placas
+- [x] Documentação do projeto da PCI — `hardware/pcb/`
+- [x] Apresentação com evidências de funcionamento — demonstração ao vivo
 
 ## 3. Pontuação-alvo
 
 | Item | Pontos | Status |
 |---|---|---|
-| Validação de circuito | 1 | a fazer |
-| Etapa de nuvem com MQTT | 2 | a fazer |
-| Projeto e confecção da PCI | 3 | a fazer |
-| Documentação | 1 | em andamento |
-| Apresentação e arguição (individual) | 3 | a fazer |
-| **Extra** — banco de dados para histórico | +1 | planejado |
-| **Extra** — atualização remota de firmware (OTA) | +1 | planejado |
-| **Extra** — encapsulamento impresso em 3D | +1 | planejado |
+| Validação de circuito | 1 | concluído |
+| Etapa de nuvem com MQTT | 2 | concluído |
+| Projeto e confecção da PCI | 3 | concluído |
+| Documentação | 1 | concluído |
+| Apresentação e arguição (individual) | 3 | concluído |
+| **Extra** — banco de dados para histórico | +1 | concluído |
+| **Extra** — atualização remota de firmware (OTA) | +1 | próximos passos |
+| **Extra** — encapsulamento impresso em 3D | +1 | próximos passos |
 
 ## 4. Fases do projeto
 
-### Fase 0 — Fundação (em andamento)
+### Fase 0 — Fundação
 - [x] Estrutura do repositório
-- [x] Levantamento de requisitos
+- [x] Levantamento de requisitos (14 requisitos; 9 implementados)
 - [x] Contrato de dados (protocolo LoRa + tópicos MQTT + schema do banco)
-- [ ] Diagramas SysML (requisitos, blocos, caso de uso)
 
-### Fase 1 — Desenvolvimento em paralelo (desbloqueado pelo contrato de dados)
-- [ ] **Firmware dispenser:** ler sensor ultrassônico, RTC, alerta, enviar LoRa
-- [ ] **Firmware gateway:** receber LoRa, conectar Wi-Fi, publicar MQTT
-- [ ] **Nuvem:** broker MQTT + fluxo Node-RED + dashboard
-- [ ] **Banco:** aplicar schema PostgreSQL + gravação via Node-RED
-- [ ] **PCI:** esquemático e layout no KiCad
+### Fase 1 — Desenvolvimento em paralelo
+- [x] **Firmware dispenser:** sensor IR TCRT5000 (leitura analógica), RTC DS1302, alerta, envio LoRa
+- [x] **Firmware gateway:** recebe LoRa, conecta Wi-Fi, publica MQTT
+- [x] **Nuvem:** broker MQTT (Mosquitto) + fluxo Node-RED + dashboard
+- [x] **Banco:** schema PostgreSQL no Supabase + gravação via Node-RED
+- [x] **Sincronismo:** horários das doses descem da nuvem ao dispositivo via LoRa (tópico `config`)
+- [x] **PCI:** esquemático e layout no KiCad (face única)
 
-### Fase 2 — Integração e extras
-- [ ] Integração ponta a ponta (dispenser → gateway → nuvem → banco → dashboard)
-- [ ] Confecção física da PCI
-- [ ] Encapsulamento 3D
-- [ ] OTA
-- [ ] Testes conforme os critérios de aceitação da planilha de requisitos
+### Fase 2 — Integração e fabricação
+- [x] Integração ponta a ponta (dispenser → gateway → nuvem → banco → dashboard)
+- [x] Confecção física da PCI (corrosão química)
+- [ ] Encapsulamento 3D *(próximos passos)*
+- [ ] OTA *(próximos passos)*
 
 ### Fase 3 — Entrega
-- [ ] Documentação final (incl. documentação da PCI)
-- [ ] Coleta de evidências de funcionamento (fotos, vídeos, prints do dashboard)
-- [ ] Preparação da apresentação individual
+- [x] Documentação final (incl. documentação da PCI)
+- [x] Coleta de evidências de funcionamento (fotos, prints do dashboard, demonstração)
+- [x] Apresentação
 
 ## 5. Convenções de trabalho
 
@@ -74,7 +73,18 @@ Documento de planejamento e divisão de tarefas do projeto final de Internet das
 - **Contrato de dados é fonte única:** mudanças de formato alteram o
   [`doc/arquitetura/protocolo.md`](./arquitetura/protocolo.md) primeiro.
 
-## 6. Artefatos de referência
+## 6. Decisões de projeto relevantes (registro)
+
+- **Sensor:** trocamos o ultrassônico inicial pelo **infravermelho TCRT5000**; e, do
+  módulo, passamos para o **componente cru** com leitura **analógica** (GPIO 5, pull-up
+  de 100 kΩ), que deu a melhor leitura.
+- **RTC:** DS1302 (3 fios), com acerto de hora manual e bateria CR2032.
+- **Rádio:** SX1262 da Heltec V3, 915 MHz, via biblioteca RadioLib 8.0.0.
+- **PCI:** face única, trilhas de 1 mm, plano de GND, Heltec e RTC em soquetes
+  (para devolução dos módulos da universidade), fabricada por corrosão química.
+- **Banco:** PostgreSQL hospedado no **Supabase**, acessado pelo Node-RED.
+
+## 7. Artefatos de referência
 
 | Documento | Caminho |
 |---|---|
@@ -82,3 +92,5 @@ Documento de planejamento e divisão de tarefas do projeto final de Internet das
 | Requisitos (legível) | `doc/requisitos/levantamento_requisitos.md` |
 | Contrato de dados | `doc/arquitetura/protocolo.md` |
 | Esquema do banco | `doc/banco/esquema_banco.sql` |
+| Documentação da PCI | `hardware/pcb/` |
+| Fluxos Node-RED | `doc/node-red/flows.json` e `cloud/nodered/fluxo_config_doses.json` |

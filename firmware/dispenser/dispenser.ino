@@ -18,10 +18,10 @@
 //   - U8g2        (display OLED embutido)
 //   - Preferences (guarda os horarios na flash — ja vem com o core ESP32)
 //
-// Sensor: componente TCRT5000 CRU (nao modulo) — infravermelho reflexivo.
-// LED IR em serie com 220 ohm (3.3V); fototransistor com pull-up de 50k (dois
-// resistores de 100k em paralelo) para 3.3V e emissor no GND; o ponto de leitura
-// vai para um pino ANALOGICO (ADC).
+// Sensor: componente TCRT5000 CRU (nao modulo) — infravermelho reflexivo, apontado
+// para a TAMPA do compartimento. LED IR em serie com 220 ohm (3.3V); fototransistor
+// com pull-up de 100k para 3.3V e emissor no GND; o ponto de leitura vai para um pino
+// ANALOGICO (ADC). A abertura da tampa (queda da reflexao) e lida como retirada.
 // ============================================================================
 
 #include <RadioLib.h>
@@ -68,16 +68,18 @@
 // ============================================================================
 
 // Sensor TCRT5000 CRU (componente, nao modulo): leitura ANALOGICA.
-// Montagem validada em laboratorio: coletor no ponto de leitura + pull-up de 50k
-// (2x 100k em paralelo) para 3.3V e emissor no GND. A tensao no GPIO CAI quando
-// ha objeto refletindo perto. Portanto "ha medicamento" = leitura ABAIXO do limiar.
+// O sensor IR e apontado para a TAMPA do compartimento (nao para o remedio).
+// Montagem: coletor no ponto de leitura + pull-up de 100k para 3.3V e emissor no GND.
+// Com a tampa FECHADA (refletindo IR) a tensao no GPIO fica baixa; ao ABRIR a tampa
+// a reflexao some e a leitura sobe. Portanto "tampa fechada" = leitura ABAIXO do limiar,
+// e a transicao fechada->aberta e interpretada como retirada do remedio.
 //
-// Valores medidos: sem objeto ~393; com objeto grudado ~0. O limiar fica no meio.
-// LIMIAR_IR e o valor de corte do analogRead (0..4095 no ESP32-S3).
+// LIMIAR_IR e o valor de corte do analogRead (0..4095 no ESP32-S3); ajuste pelos
+// valores crus impressos no Serial (tampa fechada vs. tampa aberta).
 #define LIMIAR_IR            500
 
-// Se a deteccao ficar invertida (acusar retirada com o remedio presente, ou
-// vice-versa), troque para "false" — inverte a comparacao com o limiar.
+// Se a deteccao ficar invertida (acusar retirada com a tampa fechada, ou vice-versa),
+// troque para "false" — inverte a comparacao com o limiar.
 #define OBJETO_ABAIXO_DO_LIMIAR  true
 
 // Intervalo do heartbeat (sinal de vida) em milissegundos.
@@ -160,9 +162,11 @@ void mostrarOled(const String& l1, const String& l2) {
 }
 
 // --------------------------------------------------------------------------
-// Le o sensor IR (TCRT5000 cru) por leitura ANALOGICA e informa se HA
-// medicamento no compartimento. A tensao e convertida pelo pull-up de 50k;
-// com objeto refletindo perto a leitura cai abaixo do limiar (ver #defines).
+// Le o sensor IR (TCRT5000 cru) por leitura ANALOGICA e informa se a TAMPA do
+// compartimento esta FECHADA. A tensao e convertida pelo pull-up de 100k;
+// com a tampa fechada (refletindo IR) a leitura cai abaixo do limiar (ver #defines).
+// A funcao retorna true = tampa fechada; a transicao true->false = tampa aberta
+// (interpretada como retirada do remedio).
 // --------------------------------------------------------------------------
 bool medicamentoPresente() {
   int leitura = analogRead(PIN_SENSOR_IR);
@@ -496,8 +500,9 @@ void loop() {
     }
   }
 
-  // ---- 1) Detecta retirada do medicamento ----
+  // ---- 1) Detecta a abertura da tampa (= retirada do remedio) ----
   // Prototipo: um sensor. Reporta a retirada no compartimento da 1a dose.
+  // presenteAgora = true -> tampa fechada; false -> tampa aberta.
   bool presenteAgora = medicamentoPresente();
   if (medicamentoAntes && !presenteAgora) {
     int comp = (totalDoses > 0) ? doses[0].comp : COMPARTIMENTO;

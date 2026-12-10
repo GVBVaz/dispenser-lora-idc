@@ -11,10 +11,11 @@ gateway → MQTT).
 
 - [ ] 2x placa Heltec WiFi LoRa 32 V3 (com as 2 antenas LoRa)
 - [ ] 2x cabo USB-C (dado, não só carga)
-- [ ] 1x sensor infravermelho TCRT5000 (módulo com saída digital D0)
-- [ ] 1x RTC DS1302 (com bateria)
+- [ ] 1x sensor infravermelho TCRT5000 (componente cru, leitura analógica)
+- [ ] resistores: 1x 220 Ω (LED IR), 1x 100 kΩ (pull-up do fototransistor), 1x 220 Ω (LED alerta)
+- [ ] 1x RTC DS1302 (com bateria CR2032)
 - [ ] 1x buzzer ativo
-- [ ] 1x LED + 1x resistor 220 Ω
+- [ ] 1x LED de alerta
 - [ ] protoboard + jumpers (macho-macho e macho-fêmea)
 - [ ] 1 computador com acesso à internet
 - [ ] uma rede Wi-Fi 2,4 GHz (pode ser roteador do celular)
@@ -139,19 +140,28 @@ parâmetros LoRa (frequência, SF, BW, sync word — já vêm iguais, não alter
 
 ## ETAPA B — Sensor infravermelho TCRT5000 (no dispenser)
 
-Objetivo: detectar presença/ausência do remédio.
+Objetivo: detectar a **abertura da tampa** do compartimento (leitura analógica do
+componente cru). O sensor aponta para a tampa, não para o remédio.
 
 1. **Desligue** a placa do dispenser antes de ligar fios.
 2. Monte o TCRT5000 (ver `README.md` seção 2.1):
-   - VCC → **3V3** | GND → **GND** | **D0 → GPIO 6**
-3. Religue e abra o Monitor Serial.
-4. Posicione o "remédio" (qualquer objeto) na frente do sensor e **ajuste o
-   potenciômetro** do módulo até o LED indicador do próprio módulo acender.
-5. **Remova** o objeto: deve aparecer no Serial `Retirada detectada!` e um evento ser enviado.
-6. Se a lógica estiver invertida (acusa retirada com o objeto presente), troque no
-   `dispenser.ino`:  `#define SENSOR_ATIVO_EM_LOW true` → `false`, e regrave.
+   - LED IR: 3V3 → resistor **220 Ω** → ânodo (A); cátodo (C) → GND.
+   - Fototransistor: coletor → **GPIO 5** + pull-up de **100 kΩ** para 3V3; emissor → GND.
+3. Religue e abra o Monitor Serial. Ele imprime o valor cru: `IR analogico: <valor>`.
+4. Com a **tampa fechada** (ou o dedo cobrindo o sensor) a leitura fica baixa; com a
+   **tampa aberta** (dedo removido) ela sobe. Anote os dois valores e ajuste o
+   `#define LIMIAR_IR` no `dispenser.ino` para um valor no meio deles.
+5. **Abra a tampa** (remova o dedo): deve aparecer no Serial `Retirada detectada!` e um
+   evento ser enviado.
+6. Se a lógica estiver invertida (acusa retirada com a tampa fechada), troque no
+   `dispenser.ino`:  `#define OBJETO_ABAIXO_DO_LIMIAR true` → `false`, e regrave.
 
-✔ **PASSOU** quando "remover o objeto" gera `Retirada detectada!`.
+✔ **PASSOU** quando "abrir a tampa" gera `Retirada detectada!`.
+
+> Por que a tampa e não o remédio: um comprimido é pequeno demais para o TCRT5000
+> distinguir presente/ausente de forma confiável. Detectar a abertura da tampa do
+> compartimento é robusto e representa bem o ato de pegar o remédio. Na bancada
+> simulamos a tampa com o dedo.
 
 ## ETAPA C — RTC DS1302 (no dispenser)
 
@@ -177,7 +187,7 @@ Objetivo: alerta no horário + evento de atraso.
    - `DOSE_HORA`/`DOSE_MINUTO` para **1–2 minutos à frente** da hora atual do RTC.
    - `TOLERANCIA_MIN` para **1** (minuto).
 3. Regrave e aguarde o horário: buzzer + LED acionam e sai o evento `alerta_disparado`.
-4. **Não** remova o remédio e aguarde 1 min: deve sair o evento `atraso`.
+4. **Não** abra a tampa (mantenha o dedo no sensor) e aguarde 1 min: deve sair o evento `atraso`.
 5. ✔ Depois do teste, **reponha** os valores reais (ex.: dose 08:00, tolerância 30).
 
 ✔ **PASSOU** quando o alerta dispara no horário e o atraso é gerado após a tolerância.
@@ -210,20 +220,6 @@ Depois:
 
 ✔ **PASSOU** quando as mensagens do dispenser aparecem no assinante MQTT. A partir
 daqui, as frentes de **Node-RED** e **banco** só precisam assinar o mesmo tópico.
-
----
-
-# PARTE 4 — Registrar as evidências (para a apresentação)
-
-Para a apresentação (vale 3 pts) é exigido mostrar evidências de funcionamento.
-Durante os testes, capture:
-
-- [ ] Foto/vídeo das duas placas conversando (OLED mostrando status).
-- [ ] Print do Monitor Serial do gateway recebendo o JSON (Etapa A).
-- [ ] Vídeo da retirada acionando o evento (Etapa B).
-- [ ] Print do RTC com data/hora correta (Etapa C).
-- [ ] Vídeo do buzzer/LED no horário da dose (Etapa D).
-- [ ] Print do HiveMQ/mosquitto recebendo as mensagens (Etapa E).
 
 ---
 

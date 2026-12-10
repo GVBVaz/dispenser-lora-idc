@@ -46,7 +46,7 @@ economizar bytes no ar, já que o LoRa tem payload limitado). Exemplo:
 
 | Valor | Quando é enviado |
 |---|---|
-| `retirada` | O medicamento foi retirado do compartimento (sensor detectou ausência). |
+| `retirada` | A tampa do compartimento foi aberta (o sensor IR detecta a abertura, indicando que o remédio foi pego). |
 | `alerta_disparado` | O alerta de dose (buzzer + LED) foi acionado no horário programado. |
 | `atraso` | A dose não foi retirada dentro da janela de tolerância. |
 | `heartbeat` | Sinal de vida periódico (confirma que o dispositivo está operante). |

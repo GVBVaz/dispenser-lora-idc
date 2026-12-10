@@ -28,14 +28,20 @@ Nó Dispenser (ESP32 + SX1262)  --LoRa 915 MHz-->  Gateway (ESP32 + Wi-Fi)
 
 | Aspecto | Decisão |
 |---|---|
-| Rádio LoRa | **SX1262** em **915 MHz** (banda ISM livre no Brasil) |
-| Sensor de retirada | **Ultrassônico HC-SR04** (disponível no laboratório) |
+| Rádio LoRa | **SX1262** (Heltec WiFi LoRa 32 V3) em **915 MHz** |
+| Sensor de retirada | **Infravermelho TCRT5000** (cru, analógico no GPIO 5) detectando a **abertura da tampa** do compartimento |
 | Compartimentos | **1** no protótipo (arquitetura escalável para N) |
 | Alerta de dose | **Buzzer + LED** |
 | Relógio de tempo real | **DS1302** para timestamp confiável |
-| Alimentação (dispenser) | **Li-ion 18650 + TP4056 + regulador 3,3 V** |
-| Gateway | ESP32 + SX1262 + Wi-Fi, alimentado por USB |
-| Configuração local | **BLE** apenas na configuração inicial |
+| Alimentação (dispenser) | **USB** no protótipo (bateria recarregável fica nos próximos passos) |
+| Gateway | Heltec V3 (ESP32-S3 + SX1262 + Wi-Fi), alimentado por USB |
+| Sincronismo de horários | **da nuvem para o dispositivo** via LoRa (tópico `config`) |
+
+> Nota: o levantamento inicial previa sensor ultrassônico, alimentação por bateria
+> 18650 e configuração por BLE. Ao longo do desenvolvimento, o sensor foi trocado pelo
+> **TCRT5000** (melhor leitura), a alimentação do protótipo ficou em **USB**, e os
+> horários passaram a ser sincronizados pela nuvem. BLE, bateria e proteção elétrica
+> permanecem como próximos passos.
 
 ## 3. Legenda das categorias
 
@@ -71,6 +77,12 @@ A tabela completa — com **Razão**, **Especificação Técnica**, **Requisito 
 Desempenho**, **Rotina de Teste** e **Critério de Aceitação** de cada requisito — está
 na planilha (.xlsx).
 
+> **Nota de implementação do RF-01:** a "retirada" é detectada pela **abertura da tampa**
+> do compartimento (sensor IR TCRT5000 apontado para a tampa), e não pela presença do
+> comprimido — um comprimido é pequeno demais para o sensor distinguir de forma
+> confiável. Tampa fechada = leitura baixa; abrir a tampa = leitura sobe e dispara o
+> evento `retirada`.
+
 ## 5. Rastreabilidade com a pontuação da disciplina
 
 | Item da entrega | Requisitos relacionados |
@@ -83,12 +95,6 @@ na planilha (.xlsx).
 | **Extra** — banco de dados | RF-09 |
 | **Extra** — OTA | RNF-05 |
 | **Extra** — encapsulamento 3D | RNF-01 |
-
-## 6. Próximos passos de documentação
-
-- [ ] Diagramas **SysML** (requisitos, blocos e caso de uso) citados pelo professor.
-- [ ] Especificação do **protocolo de mensagens** LoRa + árvore de tópicos MQTT.
-- [ ] Esquema do **banco de dados** (tabelas e relacionamentos).
 
 > **Nota:** os valores de desempenho (ex.: autonomia de 24 h, alcance de 1 km) são metas
 > de projeto. Os números finais devem ser ajustados conforme os resultados dos testes
